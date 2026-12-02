@@ -2214,6 +2214,7 @@ void fluidField2::integrateIntervalPressurePanels( fluidField2& geometry, fluidF
     meanU.assign( u_.size(), 0.0 ); meanV.assign( v_.size(), 0.0 );
     fraction.assign( n, 0.0 ); coefficients.assign( n * owners, fluidDetail::intervalPressureResponse{} );
     transportPanels.clear();
+    transportPanels.reserve( quadrature.panels.size() );
     weightSum = 0.0;
     const auto setPose = [&]( fluidField2& target, float alpha )
     {
@@ -2411,12 +2412,14 @@ fluidDetail::intervalPressureDefect fluidField2::evaluateIntervalPressureDefect(
         if( parent[i] < 0 ) state.unsupported += std::abs( error );
         state.closed += cellFluidFraction_[i] > 0.0f && fraction == 0.0;
         state.opened += cellFluidFraction_[i] == 0.0f && fraction > 0.0;
+        // This row's flux volume has been consumed. Reuse its storage
+        // for the unprojected residual instead of allocating a raw copy.
+        fluxVolume[i] = error;
     }
-    const auto raw = state.residual;
     op.project( state.residual );
     for( std::size_t i = 0; i < n; ++i )
     {
-        state.compatibilityL1 += std::abs( raw[i] - state.residual[i] );
+        state.compatibilityL1 += std::abs( fluxVolume[i] - state.residual[i] );
         state.projectedL1 += std::abs( state.residual[i] );
         state.squared += state.residual[i] * state.residual[i];
     }
@@ -2448,6 +2451,7 @@ fluidDetail::intervalPressureDefectResult fluidField2::correctIntervalPressureDe
     result.initialGap = current.rawL1;
     result.defectEvaluations = 1;
     result.passes.reserve( static_cast<std::size_t>( correctionBudget + 1 ) );
+    std::vector<double> trialPressure;
     // The actual endpoint derivative is only approximated by the averaged
     // operator. Accept only a supported trial reducing both defect norms.
     for( int pass = 0; pass <= correctionBudget; ++pass )
@@ -2468,7 +2472,7 @@ fluidDetail::intervalPressureDefectResult fluidField2::correctIntervalPressureDe
             for( double alpha : { 1.0, 0.5, 0.25, 0.125 } )
             {
                 ++trials;
-                auto trialPressure = result.pressure;
+                trialPressure = result.pressure;
                 for( std::size_t i = 0; i < n; ++i ) trialPressure[i] += alpha * correction[i];
                 op.project( trialPressure );
                 auto trial = evaluateDefect( trialPressure );
@@ -2476,7 +2480,8 @@ fluidDetail::intervalPressureDefectResult fluidField2::correctIntervalPressureDe
                 if( trial.analytic && trial.unsupported == 0.0 &&
                     trial.rawL1 < current.rawL1 && trial.squared < current.squared )
                 {
-                    result.pressure = std::move( trialPressure );
+                    // Keep the previous pressure allocation for the next trial.
+                    result.pressure.swap( trialPressure );
                     current = std::move( trial );
                     acceptedStep = alpha;
                     break;
