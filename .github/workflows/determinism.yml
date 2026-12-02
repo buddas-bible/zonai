@@ -758,6 +758,26 @@ jobs:
               f"| 12 | {single:.6f} | {double:.6f} | {delta:.6f} | {copy_ms:.6f} |",
               "", "Both paths use current kernels. Copy timing includes destruction and a mass query; no allocation counts, bytes, or full World Step cost are measured.",
           ])
+          stage_names = ("copy", "advection", "endpoint", "geometry", "linear", "defect", "reconstruction", "transport_commit", "total")
+          stage_pattern = re.compile(r"R4cp timing interval=64 pair=(\d+)" + "".join(fr" {name}_ms=([\d.]+)" for name in stage_names))
+          profiles = []
+          for line in Path("forward-cost.log").read_text().splitlines():
+              if not line.startswith("R4cp timing "):
+                  continue
+              m = stage_pattern.fullmatch(line)
+              assert m, f"Malformed stage timing: {line}"
+              assert int(m[1]) == len(profiles) % 4
+              values = tuple(map(float, m.groups()[1:]))
+              assert all(math.isfinite(v) and v >= 0 for v in values)
+              assert sum(values[:-1]) <= values[-1] + 0.000010, f"Overlapping stage timings: {line}"
+              profiles.append(values)
+          assert len(profiles) == 12
+          medians = [statistics.median(col) for col in zip(*profiles)]
+          print("R4cp interval=64 pairs=12 " + " ".join(f"{name}_median_ms={v:.6f}" for name, v in zip(stage_names, medians)))
+          report.extend(["", "### R4cp isolated advance stage profile (Release, interval 64)", "",
+              "| Stage | Median (ms) |", "| --- | ---: |"])
+          report.extend(f"| {name} | {v:.6f} |" for name, v in zip(stage_names, medians))
+          report.extend(["", "Separate instrumented runs. Geometry includes quadrature and coverage; linear includes graph/RHS assembly and PCG; transport_commit includes repair, tracer and field publication. Total includes unaccounted setup/cleanup. Medians need not add. No World timing."])
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
               summary.write("\n".join(report) + "\n")
           for i in range(43, 283):
