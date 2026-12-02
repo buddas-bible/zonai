@@ -2656,6 +2656,37 @@ struct fluidStateTraceProbe2
             throw std::runtime_error( "R4bk gauge scratch reuse regression" );
         std::puts( "R4bk interval pressure graph regressions passed" );
 
+        // Compare the component quotient cache with the original per-cell
+        // division, including non-power-of-two counts, cancellation, signed
+        // zero, inactive cells and repeated reuse of dirty scratch.
+        const std::vector<int> gaugeParent{ 0, 0, 0, 3, 3, 3, 3, 3, 8, -1 };
+        const std::vector<int> gaugeCount{ 3, 0, 0, 5, 0, 0, 0, 0, 1, 0 };
+        const std::array<std::array<double, 10>, 3> gaugeCases{{
+            {{ 0.1, -0.25, 0.7, -0.3, 0.8, -1.2, 0.04, 0.9, -0.0, -0.0 }},
+            {{ 1.0e16, 1.0, -1.0e16, 1.0e-100, -2.0e-100, 4.0e-100,
+                8.0e-100, -3.0e-100, 0.0, 7.5 }},
+            {{ -0.0, -0.0, -0.0, -0.0, 0.0, -0.0, 0.0, -0.0, -9.0, -7.0 }}
+        }};
+        std::vector<double> gaugeScratch( gaugeParent.size(), 99.0 );
+        for( const auto& values : gaugeCases )
+        {
+            std::vector<double> reference( values.begin(), values.end() ), optimized = reference;
+            std::vector<double> rawSums( reference.size(), 0.0 );
+            for( std::size_t i = 0; i < reference.size(); ++i )
+                if( gaugeParent[i] >= 0 ) rawSums[gaugeParent[i]] += reference[i];
+            for( std::size_t i = 0; i < reference.size(); ++i )
+                if( gaugeParent[i] >= 0 ) reference[i] -= rawSums[gaugeParent[i]] / gaugeCount[gaugeParent[i]];
+            fluidDetail::projectIntervalPressureGauge( optimized, gaugeParent, gaugeCount, gaugeScratch );
+            for( std::size_t i = 0; i < reference.size(); ++i )
+            {
+                const double mean = gaugeCount[i] > 0 ? rawSums[i] / gaugeCount[i] : 0.0;
+                if( std::bit_cast<std::uint64_t>( reference[i] ) != std::bit_cast<std::uint64_t>( optimized[i] ) ||
+                    std::bit_cast<std::uint64_t>( mean ) != std::bit_cast<std::uint64_t>( gaugeScratch[i] ) )
+                    throw std::runtime_error( "R4cr component gauge bitwise regression" );
+            }
+        }
+        std::puts( "R4cr cached component gauge bitwise regressions passed" );
+
         // Two cells and two owners; the fixed owner retains traction but
         // contributes no inverse-mass/inertia response to the Schur operator.
         const std::vector<fluidDetail::intervalPressureResponse> bodyCoefficients{
