@@ -858,10 +858,12 @@ private:
     void integrateIntervalPressurePanels( fluidField2& geometry, fluidField2& panelGeometry,
         std::span<fluidShapeObstacle2> poses, std::span<const fluidDetail::intervalPressurePoseMotion> motion,
         const fluidDetail::intervalPressureQuadrature& quadrature,
-        fluidDetail::intervalPressureGeometryIntegral& integral ) const;
+        fluidDetail::intervalPressureGeometryIntegral& integral, bool coefficientsOnly ) const;
     // Prepare a complete geometry integral without changing the frozen field.
+    // The full zero-RHS solve is retained only as an independent regression reference.
     [[nodiscard]] fluidDetail::intervalPressureGeometryPreparation prepareIntervalPressureGeometry(
-        int samples, int endpointDepth, bool adaptiveEndpoint, bool refineEndpointFaces ) const;
+        int samples, int endpointDepth, bool adaptiveEndpoint, bool refineEndpointFaces,
+        bool coefficientsOnly = true ) const;
     [[nodiscard]] fluidDetail::intervalPressureLinearState solvePreparedIntervalPressure(
         const fluidDetail::intervalPressureGeometryIntegral& integral,
         const fluidDetail::intervalPressureLinearOptions& options, std::span<const float> seed ) const;
@@ -946,8 +948,9 @@ private:
         std::span<const fluidShapeObstacle2> obstacles, std::span<fluidObstacleForce2> feedback );
     void applySolidBoundaries( std::span<const fluidShapeObstacle2> obstacles,
         std::span<const fluidObstacleForce2> pressureFeedback = {}, float timeStep = 0.0f );
+    // Face-only mode is for isolated cut-cell quadrature scratch, not projection.
     [[nodiscard]] bool solveCoupledPressure( float timeStep, int iterations,
-        std::span<const fluidShapeObstacle2> obstacles, bool cutCell = false );
+        std::span<const fluidShapeObstacle2> obstacles, bool cutCell = false, bool facesOnly = false );
     void project( float timeStep, int pressureIterations, std::span<const fluidShapeObstacle2> obstacles,
         std::span<fluidObstacleForce2> feedback );
 #pragma endregion Helpers
