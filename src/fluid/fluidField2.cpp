@@ -2194,7 +2194,7 @@ void fluidField2::prepareIntervalPressureEndpointInPlace( float timeStep,
 void fluidField2::integrateIntervalPressurePanels( fluidField2& geometry, fluidField2& panelGeometry,
     std::span<fluidShapeObstacle2> poses, std::span<const fluidDetail::intervalPressurePoseMotion> motion,
     const fluidDetail::intervalPressureQuadrature& quadrature,
-    fluidDetail::intervalPressureGeometryIntegral& integral ) const
+    fluidDetail::intervalPressureGeometryIntegral& integral, bool coefficientsOnly ) const
 {
     const auto& start = previousObstacles_;
     const auto& finish = frozenPressureObstacles_;
@@ -2239,9 +2239,10 @@ void fluidField2::integrateIntervalPressurePanels( fluidField2& geometry, fluidF
             fraction, meanU, meanV, panel.uOpen, panel.vOpen );
         transportPanels.push_back( std::move( panel ) );
         // Same geometry and same quadrature weight for L and B.
-        std::fill( geometry.divergence_.begin(), geometry.divergence_.end(), 0.0f );
-        if( !geometry.solveCoupledPressure( frozenPressureTimeStep_, 200, poses, true ) )
-            throw std::runtime_error( "interval pressure: zero-RHS boundary assembly failed" );
+        if( !coefficientsOnly )
+            std::fill( geometry.divergence_.begin(), geometry.divergence_.end(), 0.0f );
+        if( !geometry.solveCoupledPressure( frozenPressureTimeStep_, 200, poses, true, coefficientsOnly ) )
+            throw std::runtime_error( "interval pressure: boundary coefficient assembly failed" );
         for( const auto& f : geometry.coupledPressureScratch_.faces )
         {
             auto& c = coefficients[static_cast<std::size_t>( f.cell ) * owners + f.owner];
@@ -2253,7 +2254,7 @@ void fluidField2::integrateIntervalPressurePanels( fluidField2& geometry, fluidF
 }
 
 fluidDetail::intervalPressureGeometryPreparation fluidField2::prepareIntervalPressureGeometry(
-    int samples, int endpointDepth, bool adaptiveEndpoint, bool refineEndpointFaces ) const
+    int samples, int endpointDepth, bool adaptiveEndpoint, bool refineEndpointFaces, bool coefficientsOnly ) const
 {
     const auto& start = previousObstacles_;
     const auto& finish = frozenPressureObstacles_;
@@ -2292,7 +2293,7 @@ fluidDetail::intervalPressureGeometryPreparation fluidField2::prepareIntervalPre
             result.endpointDepth = 0;
     }
     const auto quadrature = fluidDetail::buildIntervalPressureQuadrature( samples, result.endpointDepth );
-    integrateIntervalPressurePanels( geometry, panelGeometry, poses, motion, quadrature, result.integral );
+    integrateIntervalPressurePanels( geometry, panelGeometry, poses, motion, quadrature, result.integral, coefficientsOnly );
     if( result.integral.transportPanels.size() != quadrature.panels.size() ||
         result.integral.weightSum != quadrature.weightSum )
         throw std::runtime_error( "interval pressure: geometry panel schedule mismatch" );
@@ -4633,8 +4634,10 @@ void fluidField2::projectCutCell( float timeStep, int pressureIterations,
 }
 
 bool fluidField2::solveCoupledPressure( float timeStep, int iterations,
-    std::span<const fluidShapeObstacle2> obstacles, bool cutCell )
+    std::span<const fluidShapeObstacle2> obstacles, bool cutCell, bool facesOnly )
 {
+    if( facesOnly && !cutCell )
+        throw std::invalid_argument( "fluidField2: face-only assembly requires cut cells" );
     // 두 모드 모두 대칭인 A = L + B M_body^-1 B^T를 PCG로 푼다.
     // Cut-cell L은 개방 면적 가중치, B는 반환하는 표면 압력 반력과 동일한 계수다.
     // 정확한 cut interface 적분이 아닌 기존 cell aperture traction 근사만 결합한다.
@@ -4680,32 +4683,42 @@ bool fluidField2::solveCoupledPressure( float timeStep, int iterations,
     auto& faces = scratch.faces;
     faces.clear();
     auto& diagonal = scratch.diagonal;
-    diagonal.assign( pressure_.size(), 0.0 );
     int active = 0;
     double rhsSum = 0.0;
-    const double scale = static_cast<double>( cellSize_ ) * cellSize_ / timeStep;
     auto& rhs = scratch.rhs;
-    rhs.assign( pressure_.size(), 0.0 );
-    for( int y = 0; y < height_; ++y )
-        for( int x = 0; x < width_; ++x )
-        {
-            const int cell = cellIndex( x, y );
-            if( cutCell ? cellFluidFraction_[cell] <= 0.0f : solidOwner_[cell] >= 0 ) continue;
-            const double count = cutCell
-                ? cutCellUOpen( x, y ) + cutCellUOpen( x + 1, y ) +
-                    cutCellVOpen( x, y ) + cutCellVOpen( x, y + 1 )
-                : ( x > 0 && !isSolidCell( x - 1, y ) ? 1.0 : 0.0 ) +
-                    ( x + 1 < width_ && !isSolidCell( x + 1, y ) ? 1.0 : 0.0 ) +
-                    ( y > 0 && !isSolidCell( x, y - 1 ) ? 1.0 : 0.0 ) +
-                    ( y + 1 < height_ && !isSolidCell( x, y + 1 ) ? 1.0 : 0.0 );
-            diagonal[cell] = count;
-            rhs[cell] = -static_cast<double>( divergence_[cell] ) * scale;
-            rhsSum += rhs[cell];
-            ++active;
-        }
+    if( facesOnly )
+    {
+        // Only the all-solid distinction matters to the face assembly.
+        // No RHS, preconditioner, or pressure iterate is needed.
+        active = std::any_of( cellFluidFraction_.begin(), cellFluidFraction_.end(),
+            []( float fraction ) { return fraction > 0.0f; } ) ? 1 : 0;
+    }
+    else
+    {
+        diagonal.assign( pressure_.size(), 0.0 );
+        const double scale = static_cast<double>( cellSize_ ) * cellSize_ / timeStep;
+        rhs.assign( pressure_.size(), 0.0 );
+        for( int y = 0; y < height_; ++y )
+            for( int x = 0; x < width_; ++x )
+            {
+                const int cell = cellIndex( x, y );
+                if( cutCell ? cellFluidFraction_[cell] <= 0.0f : solidOwner_[cell] >= 0 ) continue;
+                const double count = cutCell
+                    ? cutCellUOpen( x, y ) + cutCellUOpen( x + 1, y ) +
+                        cutCellVOpen( x, y ) + cutCellVOpen( x, y + 1 )
+                    : ( x > 0 && !isSolidCell( x - 1, y ) ? 1.0 : 0.0 ) +
+                        ( x + 1 < width_ && !isSolidCell( x + 1, y ) ? 1.0 : 0.0 ) +
+                        ( y > 0 && !isSolidCell( x, y - 1 ) ? 1.0 : 0.0 ) +
+                        ( y + 1 < height_ && !isSolidCell( x, y + 1 ) ? 1.0 : 0.0 );
+                diagonal[cell] = count;
+                rhs[cell] = -static_cast<double>( divergence_[cell] ) * scale;
+                rhsSum += rhs[cell];
+                ++active;
+            }
+    }
     if( active == 0 )
     {
-        std::fill( pressure_.begin(), pressure_.end(), 0.0f );
+        if( !facesOnly ) std::fill( pressure_.begin(), pressure_.end(), 0.0f );
         pressureMomentum_.coupledStatus = fluidCoupledPressureStatus2::converged;
         nextPhase( phase::done );
         return true;
@@ -4734,6 +4747,7 @@ bool fluidField2::solveCoupledPressure( float timeStep, int iterations,
         if( !dynamic ) return;
         faces.push_back( { cell, owner, force.x, force.y, torque } );
         ++dynamicBoundaryFaces;
+        if( facesOnly ) return;
         // Diagonal-only (Jacobi) preconditioner. Same-body cross terms are
         // ignored in the preconditioner, not in the Schur matrix product.
         diagonal[cell] += static_cast<double>( obstacle.inverseMass ) *
@@ -4953,6 +4967,13 @@ bool fluidField2::solveCoupledPressure( float timeStep, int iterations,
             }
     }
     if( dynamicBoundaryFaces == 0 ) return fail( fluidCoupledPressureStatus2::noBoundary );
+    if( facesOnly )
+    {
+        // Only the canonical ordered face coefficients are consumed by
+        // interval quadrature. Do not construct the unused pressure system.
+        nextPhase( phase::done );
+        return true;
+    }
 
     // Closed-domain Neumann pressure has an arbitrary gauge. Remove the global
     // incompatible source; disconnected cavities need a future component treatment.
