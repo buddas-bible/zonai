@@ -4865,6 +4865,33 @@ struct fluidStateTraceProbe2
                             throw std::runtime_error( "R4cn matched full advance feedback differs" );
                     std::printf( "R4cn timing interval=%d pair=%d single_first=%d single_ms=%.6f double_ms=%.6f\n",
                         index, repeat, static_cast<int>( repeat % 2 == 0 ), singleMs, doubleMs );
+
+                    // Separate instrumented run: do not perturb the paired
+                    // uninstrumented timing comparison with clock reads.
+                    fluidField2::intervalAdvanceTiming profile{};
+                    std::vector<fluidObstacleForce2> profileFeedback( laggedLoad.size() );
+                    const auto profileStart = benchmarkClock::now();
+                    const auto profiled = seed.advanceIntervalPressureEndpoint( dt, start, predicted,
+                        options, laggedField.pressure_, laggedLoad, profileFeedback, &profile );
+                    const double profileTotal = elapsedMs( profileStart, benchmarkClock::now() );
+                    if( !profiled || profiled->u_ != single->u_ || profiled->v_ != single->v_ ||
+                        profiled->pressure_ != single->pressure_ || profiled->tracerMass_ != single->tracerMass_ ||
+                        profiled->tracerStats_.substeps != single->tracerStats_.substeps ||
+                        profiled->cellFluidFraction_ != single->cellFluidFraction_ ||
+                        profiled->previousCellFluidFraction_ != single->previousCellFluidFraction_ ||
+                        profiled->uOpenFraction_ != single->uOpenFraction_ ||
+                        profiled->vOpenFraction_ != single->vOpenFraction_ )
+                        throw std::runtime_error( "R4cp profiling changed interval state" );
+                    for( std::size_t j = 0; j < profileFeedback.size(); ++j )
+                        if( profileFeedback[j].force.x != singleFeedback[j].force.x ||
+                            profileFeedback[j].force.y != singleFeedback[j].force.y ||
+                            profileFeedback[j].torque != singleFeedback[j].torque )
+                            throw std::runtime_error( "R4cp profiling changed feedback" );
+                    std::printf( "R4cp timing interval=%d pair=%d copy_ms=%.6f advection_ms=%.6f "
+                        "endpoint_ms=%.6f geometry_ms=%.6f linear_ms=%.6f defect_ms=%.6f "
+                        "reconstruction_ms=%.6f transport_commit_ms=%.6f total_ms=%.6f\n",
+                        index, repeat, profile.copy, profile.advection, profile.endpoint, profile.geometry,
+                        profile.linear, profile.defect, profile.reconstruction, profile.transportCommit, profileTotal );
                 }
                 // Isolate the copy/destruction cost as a separate observation.
                 // Use a copy in an observable check; not allocator instrumentation.
