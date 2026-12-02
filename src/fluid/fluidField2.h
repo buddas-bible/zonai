@@ -905,11 +905,20 @@ private:
         const fluidDetail::intervalPressureCandidate& candidate,
         const std::vector<fluidDetail::transportPanel>& sampledPanels, double weightSum,
         std::span<fluidObstacleForce2> feedback );
+    // Opt-in wall-clock diagnostics for an isolated interval advance.
+    // Not stored on the Field or included in deterministic state.
+    struct intervalAdvanceTiming
+    {
+        double copy = 0.0, advection = 0.0, endpoint = 0.0;
+        double geometry = 0.0, linear = 0.0, defect = 0.0;
+        double reconstruction = 0.0, transportCommit = 0.0;
+    };
     // Complete field-only solve/commit for a matching predicted endpoint.
     // Nonzero body response is not supported until World can commit too.
     [[nodiscard]] bool solveAndCommitIntervalPressure(
         const fluidDetail::intervalPressureStepOptions& options, std::span<const float> seed,
-        std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback );
+        std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback,
+        intervalAdvanceTiming* timing = nullptr );
     // Return a solved isolated endpoint, or no value on unsupported transport.
     // Source is already advected on start geometry; World publication is external.
     [[nodiscard]] std::optional<fluidField2> solveIntervalPressureEndpoint( float timeStep,
@@ -921,7 +930,8 @@ private:
     [[nodiscard]] std::optional<fluidField2> advanceIntervalPressureEndpoint( float timeStep,
         std::span<const fluidShapeObstacle2> start, std::span<const fluidShapeObstacle2> finish,
         const fluidDetail::intervalPressureStepOptions& options, std::span<const float> seed,
-        std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback ) const;
+        std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback,
+        intervalAdvanceTiming* timing = nullptr ) const;
     void remapTracerSwept();
     [[nodiscard]] float cutCellUOpen( int x, int y ) const noexcept;
     [[nodiscard]] float cutCellVOpen( int x, int y ) const noexcept;
