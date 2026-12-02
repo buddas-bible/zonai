@@ -3195,13 +3195,24 @@ bool fluidField2::commitIntervalPressureCandidate(
 
 bool fluidField2::solveAndCommitIntervalPressure(
     const fluidDetail::intervalPressureStepOptions& options, std::span<const float> seed,
-    std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback )
+    std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback,
+    intervalAdvanceTiming* timing )
 {
     if( !tracerEnabled_ ) return false;
     if( options.linear.responseScale != 0.0 || options.correctionBudget < 0 || options.correctionBudget > 3 ||
         !volumeSourceValid_ || baselineFeedback.size() != frozenPressureObstacles_.size() ||
         feedback.size() != frozenPressureObstacles_.size() )
         throw std::invalid_argument( "fluidField2: invalid field-only interval solve input" );
+
+    using clock = std::chrono::steady_clock;
+    auto stamp = timing ? clock::now() : clock::time_point{};
+    const auto record = [&]( double intervalAdvanceTiming::* member )
+    {
+        if( !timing ) return;
+        const auto now = clock::now();
+        timing->*member = std::chrono::duration<double, std::milli>( now - stamp ).count();
+        stamp = now;
+    };
 
     auto prepared = prepareIntervalPressureGeometry( options.samples, options.endpointDepth,
         options.adaptiveEndpoint, options.refineEndpointFaces );
@@ -3220,14 +3231,20 @@ bool fluidField2::solveAndCommitIntervalPressure(
         if( !( integral.fraction[i] > 0.0 && opening > 0.0 ) ) return false;
     }
 
+    record( &intervalAdvanceTiming::geometry );
     auto linear = solvePreparedIntervalPressure( integral, options.linear, seed );
     if( !linear.solution || linear.rhsResult.failedComponent >= 0 ) return false;
     const fluidDetail::intervalPressureOperator op( linear.graph, integral.coefficients, linear.bodies,
         linear.force, linear.sums, options.linear.responseScale, options.linear.skipFixedBodyProducts );
+    record( &intervalAdvanceTiming::linear );
     const auto defect = correctIntervalPressureDefect( op, linear.solution->pressure,
         baselineFeedback, -1, options.correctionBudget );
+    record( &intervalAdvanceTiming::defect );
     const auto candidate = buildIntervalPressureCandidate( integral, linear, defect, true );
-    return commitIntervalPressureCandidate( candidate, integral.transportPanels, integral.weightSum, feedback );
+    record( &intervalAdvanceTiming::reconstruction );
+    const bool accepted = commitIntervalPressureCandidate( candidate, integral.transportPanels, integral.weightSum, feedback );
+    record( &intervalAdvanceTiming::transportCommit );
+    return accepted;
 }
 
 std::optional<fluidField2> fluidField2::solveIntervalPressureEndpoint( float timeStep,
@@ -3249,17 +3266,30 @@ std::optional<fluidField2> fluidField2::solveIntervalPressureEndpoint( float tim
 std::optional<fluidField2> fluidField2::advanceIntervalPressureEndpoint( float timeStep,
     std::span<const fluidShapeObstacle2> start, std::span<const fluidShapeObstacle2> finish,
     const fluidDetail::intervalPressureStepOptions& options, std::span<const float> seed,
-    std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback ) const
+    std::span<const fluidObstacleForce2> baselineFeedback, std::span<fluidObstacleForce2> feedback,
+    intervalAdvanceTiming* timing ) const
 {
+    if( timing ) *timing = {};
     if( !tracerEnabled_ ) return std::nullopt;
     if( !cutCellProjectionEnabled_ || !std::isfinite( timeStep ) || timeStep <= 0.0f ||
         start.size() != finish.size() || baselineFeedback.size() != finish.size() ||
         feedback.size() != finish.size() || options.linear.responseScale != 0.0 )
         throw std::invalid_argument( "interval pressure: invalid trial step input" );
 
+    using clock = std::chrono::steady_clock;
+    auto stamp = timing ? clock::now() : clock::time_point{};
+    const auto record = [&]( double intervalAdvanceTiming::* member )
+    {
+        if( !timing ) return;
+        const auto now = clock::now();
+        timing->*member = std::chrono::duration<double, std::milli>( now - stamp ).count();
+        stamp = now;
+    };
+
     fluidField2 advected = *this;
     advected.setPrePressureSnapshotObserver( {} );
     advected.determinismStageObserver_ = {};
+    record( &intervalAdvanceTiming::copy );
     advected.applyAdvectionBoundaries( start );
     advected.advectionStats_ = {};
     advected.advectionStats_.conservative = advected.conservativeAdvectionEnabled_;
@@ -3267,11 +3297,13 @@ std::optional<fluidField2> fluidField2::advanceIntervalPressureEndpoint( float t
     advected.advectVelocity( timeStep );
     advected.applyAdvectionBoundaries( start );
     advected.advectionStats_.after = advected.getAdvectionFaceMomentum();
+    record( &intervalAdvanceTiming::advection );
 
     // No legacy swept tracer remap: the accepted interval transport owns
     // scalar mass. Endpoint preparation verifies the source cell geometry.
     advected.prepareIntervalPressureEndpointInPlace( timeStep, cellFluidFraction_, start, finish );
-    if( !advected.solveAndCommitIntervalPressure( options, seed, baselineFeedback, feedback ) )
+    record( &intervalAdvanceTiming::endpoint );
+    if( !advected.solveAndCommitIntervalPressure( options, seed, baselineFeedback, feedback, timing ) )
         return std::nullopt;
     static_assert( std::is_nothrow_move_constructible_v<fluidField2> );
     return std::optional<fluidField2>( std::move( advected ) );
