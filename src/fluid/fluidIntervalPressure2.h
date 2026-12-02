@@ -116,6 +116,7 @@ struct intervalPressureGraph
 
 // Internal kernels: caller supplies valid graph indices, matching extents,
 // positive component counts and nonaliasing scratch/output vectors.
+// Gauge scratch is cleared on entry and holds component means on return.
 void projectIntervalPressureGauge( std::span<double> values, std::span<const int> parent,
     std::span<const int> count, std::span<double> sums );
 void multiplyIntervalPressureGraph( std::span<const intervalPressureEdge> edges,
