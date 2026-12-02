@@ -275,8 +275,12 @@ void projectIntervalPressureGauge( std::span<double> values, std::span<const int
     std::fill( sums.begin(), sums.end(), 0.0 );
     for( std::size_t i = 0; i < values.size(); ++i )
         if( parent[i] >= 0 ) sums[parent[i]] += values[i];
+    // Every cell of a component uses the same quotient. Keep the
+    // original row-order sum and actual division (not a reciprocal).
+    for( std::size_t i = 0; i < count.size(); ++i )
+        if( count[i] > 0 ) sums[i] /= count[i];
     for( std::size_t i = 0; i < values.size(); ++i )
-        if( parent[i] >= 0 ) values[i] -= sums[parent[i]] / count[parent[i]];
+        if( parent[i] >= 0 ) values[i] -= sums[parent[i]];
 }
 
 void multiplyIntervalPressureGraph( std::span<const intervalPressureEdge> edges,
