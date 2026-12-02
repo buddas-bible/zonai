@@ -4253,6 +4253,35 @@ struct fluidStateTraceProbe2
                 // copies at the first interval and the historical repair case.
                 if( auditIntegrated )
                 {
+                    // Compare the optimized quadrature against the original
+                    // full zero-RHS solve at both historical audit intervals.
+                    const auto fastGeometry = forward.prepareIntervalPressureGeometry( 16, 16, true, true, true );
+                    const auto fullGeometry = forward.prepareIntervalPressureGeometry( 16, 16, true, true, false );
+                    const auto& fast = fastGeometry.integral;
+                    const auto& full = fullGeometry.integral;
+                    if( fastGeometry.endpointDepth != fullGeometry.endpointDepth ||
+                        fastGeometry.missed != fullGeometry.missed ||
+                        fastGeometry.missedFaces.size() != fullGeometry.missedFaces.size() ||
+                        fast.meanU != full.meanU || fast.meanV != full.meanV || fast.fraction != full.fraction ||
+                        fast.weightSum != full.weightSum || fast.coefficients.size() != full.coefficients.size() ||
+                        fast.transportPanels.size() != full.transportPanels.size() )
+                        throw std::runtime_error( "R4cq coefficient-only geometry differs" );
+                    for( std::size_t j = 0; j < fast.coefficients.size(); ++j )
+                    {
+                        const auto& a = fast.coefficients[j];
+                        const auto& b = full.coefficients[j];
+                        if( a.fx != b.fx || a.fy != b.fy || a.torque != b.torque )
+                            throw std::runtime_error( "R4cq boundary coefficient differs" );
+                    }
+                    for( std::size_t j = 0; j < fast.transportPanels.size(); ++j )
+                    {
+                        const auto& a = fast.transportPanels[j];
+                        const auto& b = full.transportPanels[j];
+                        if( a.weight != b.weight || a.startFraction != b.startFraction ||
+                            a.uOpen != b.uOpen || a.vOpen != b.vOpen )
+                            throw std::runtime_error( "R4cq transport panel differs" );
+                    }
+                    std::printf( "R4cq coefficient-only interval%d matches full zero-RHS reference\n", index );
                     // Invalid endpoint preparation must leave the source and
                     // its already prepared reference untouched.
                     bool invalidEndpointRejected = false;
