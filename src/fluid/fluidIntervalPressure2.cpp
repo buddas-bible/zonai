@@ -202,7 +202,7 @@ intervalPressureGraph buildIntervalPressureGraph( int width, int height,
         throw std::invalid_argument( "interval pressure: invalid graph extents" );
 
     intervalPressureGraph graph;
-    auto& [edges, diagonal, rawDivergence, parent, count, active, regions, closedEndFaces, sourceSum] = graph;
+    auto& [edges, diagonal, rawDivergence, parent, count, active, regions, closedEndFaces, sourceSum, laplacianEdges] = graph;
     diagonal.resize( n ); rawDivergence.resize( n );
     parent.assign( n, -1 ); count.resize( n );
     for( std::size_t i = 0; i < n; ++i )
@@ -266,7 +266,16 @@ intervalPressureGraph buildIntervalPressureGraph( int width, int height,
         }
     for( int componentCount : count ) regions += componentCount > 0;
     if( active == 0 || edges.empty() ) throw std::runtime_error( "interval pressure: empty interval graph" );
+    graph.prepareLaplacianEdges();
     return graph;
+}
+
+void intervalPressureGraph::prepareLaplacianEdges()
+{
+    laplacianEdges.clear();
+    laplacianEdges.reserve( edges.size() );
+    for( const auto& e : edges )
+        laplacianEdges.push_back( { e.first, e.second, e.a } );
 }
 
 void projectIntervalPressureGauge( std::span<double> values, std::span<const int> parent,
@@ -506,16 +515,19 @@ intervalPressureOperator::intervalPressureOperator( const intervalPressureGraph&
         if( root < -1 || ( root >= 0 &&
             ( static_cast<std::size_t>( root ) >= n || graph.count[root] <= 0 ) ) )
             throw std::invalid_argument( "interval pressure: invalid operator component" );
-    for( const auto& e : graph.edges )
+    const auto& cache = graph.laplacianEdges;
+    if( !cache.empty() && cache.size() != graph.edges.size() )
+        throw std::invalid_argument( "interval pressure: stale Laplacian cache extent" );
+    for( std::size_t i = 0; i < graph.edges.size(); ++i )
+    {
+        const auto& e = graph.edges[i];
         if( e.first < 0 || e.second < 0 || static_cast<std::size_t>( e.first ) >= n ||
             static_cast<std::size_t>( e.second ) >= n || !std::isfinite( e.a ) || e.a <= 0.0 )
             throw std::invalid_argument( "interval pressure: invalid operator edge" );
-
-    // The iterative product never reads velocity, face axis or MAC index.
-    // Preserve the original edge order, including repeated cell pairs.
-    laplacianEdges_.reserve( graph.edges.size() );
-    for( const auto& e : graph.edges )
-        laplacianEdges_.push_back( { e.first, e.second, e.a } );
+        if( !cache.empty() && ( cache[i].first != e.first ||
+            cache[i].second != e.second || cache[i].a != e.a ) )
+            throw std::invalid_argument( "interval pressure: stale Laplacian cache entry" );
+    }
 }
 
 void intervalPressureOperator::project( std::span<double> values ) const
@@ -530,11 +542,16 @@ void intervalPressureOperator::transpose( std::span<const double> pressure ) con
 
 void intervalPressureOperator::multiply( std::span<const double> pressure, std::span<double> out ) const
 {
-    std::fill( out.begin(), out.end(), 0.0 );
-    for( const auto& e : laplacianEdges_ )
+    if( graph.laplacianEdges.empty() )
+        multiplyIntervalPressureGraph( graph.edges, pressure, out );
+    else
     {
-        const double d = e.a * ( pressure[e.first] - pressure[e.second] );
-        out[e.first] += d; out[e.second] -= d;
+        std::fill( out.begin(), out.end(), 0.0 );
+        for( const auto& e : graph.laplacianEdges )
+        {
+            const double d = e.a * ( pressure[e.first] - pressure[e.second] );
+            out[e.first] += d; out[e.second] -= d;
+        }
     }
     if( skipFixedBodyProducts ) return;
     transpose( pressure );
