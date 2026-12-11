@@ -2249,6 +2249,33 @@ struct fluidStateTraceProbe2
                 "compatibility L1 %.9g PCG %d\n", key.c_str(), prefix.c_str(), static_cast<int>( supported ),
                 beforeRms, afterRms, seedPeak, peak, compatibilityL1, iterations );
         }
+
+        // R4cu: independently check the library endpoint handoff against
+        // the carried research trajectory before closed boundary assignment.
+        if( optimized && committedU && !benchmarkForward && ( index == 43 || index == 64 ) )
+        {
+            const auto reconstructed = field.reconstructIntervalEndpointVelocity( candidate );
+            const auto equalBits = []( const std::vector<float>& a, const std::vector<float>& b )
+            {
+                if( a.size() != b.size() ) return false;
+                for( std::size_t i = 0; i < a.size(); ++i )
+                    if( std::bit_cast<std::uint32_t>( a[i] ) != std::bit_cast<std::uint32_t>( b[i] ) )
+                        return false;
+                return true;
+            };
+            if( !equalBits( reconstructed.first, *committedU ) ||
+                !equalBits( reconstructed.second, *committedV ) )
+                throw std::runtime_error( "R4cu library endpoint velocity differs from reference" );
+            auto unsupportedCandidate = candidate;
+            const auto& firstEdge = edges.front();
+            ( firstEdge.isU ? unsupportedCandidate.meanU : unsupportedCandidate.meanV )[firstEdge.face] = 0.0;
+            bool rejected = false;
+            try { (void)field.reconstructIntervalEndpointVelocity( unsupportedCandidate ); }
+            catch( const std::runtime_error& ) { rejected = true; }
+            if( !rejected )
+                throw std::runtime_error( "R4cu unsupported endpoint accepted" );
+            std::printf( "R4cu endpoint interval%d matches reference bits and rejects unsupported face\n", index );
+        }
     }
 
     static constexpr int optimizedContinuationIntervals = 240;
