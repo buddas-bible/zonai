@@ -98,6 +98,12 @@ struct intervalPressureFaceInput
     std::span<const float> velocity, endpointOpen;
 };
 
+struct intervalPressureLaplacianEdge
+{
+    int first, second;
+    double a;
+};
+
 struct intervalPressureGraph
 {
     std::vector<intervalPressureEdge> edges;
@@ -105,6 +111,10 @@ struct intervalPressureGraph
     std::vector<int> parent, count;
     int active = 0, regions = 0, closedEndFaces = 0;
     double sourceSum = 0.0;
+    // Built once for the frozen graph, shared by the linear and defect
+    // operators. Empty for manually assembled reference graphs.
+    std::vector<intervalPressureLaplacianEdge> laplacianEdges;
+    void prepareLaplacianEdges();
 };
 
 // Endpoint openness is masked by the adjacent endpoint cell fractions.
@@ -214,8 +224,8 @@ void addIntervalPressureSchur( std::span<const intervalPressureResponse> coeffic
 void addIntervalPressureSchurDiagonal( std::span<const intervalPressureResponse> coefficients,
     std::span<const intervalPressureBody> bodies, double responseScale, std::span<double> diagonal );
 
-// Operator for one frozen interval. Owns a compact ordered Laplacian
-// edge cache; graph, coefficients and body masses are borrowed.
+// Non-owning operator for one frozen interval. Graph (including its
+// optional compact edge cache), coefficients and body masses are borrowed.
 // Graph edges must stay fixed. Force and gauge buffers are mutable scratch.
 // Borrowed buffers must outlive this operator and must not alias.
 struct intervalPressureOperator
@@ -236,14 +246,6 @@ struct intervalPressureOperator
     void transpose( std::span<const double> pressure ) const;
     void multiply( std::span<const double> pressure, std::span<double> out ) const;
     void addDiagonal( std::span<double> diagonal ) const;
-
-private:
-    struct laplacianEdge
-    {
-        int first, second;
-        double a;
-    };
-    std::vector<laplacianEdge> laplacianEdges_;
 };
 
 struct intervalPressureResult
