@@ -883,6 +883,11 @@ private:
         const fluidDetail::intervalPressureGeometryIntegral& integral,
         const fluidDetail::intervalPressureLinearState& linear,
         const fluidDetail::intervalPressureDefectResult& defect, bool captureIntervalVelocity ) const;
+    // Project the interval velocity onto the actual endpoint geometry.
+    // Returns open-face MAC buffers; closed boundaries are applied by the
+    // caller. No additional pressure traction or tracer transport.
+    [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> reconstructIntervalEndpointVelocity(
+        const fluidDetail::intervalPressureCandidate& candidate ) const;
     void remapExposedFaces();
     [[nodiscard]] float advectionUOpen( int x, int y ) const noexcept;
     [[nodiscard]] float advectionVOpen( int x, int y ) const noexcept;
