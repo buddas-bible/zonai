@@ -1586,7 +1586,7 @@ struct fluidStateTraceProbe2
             relativeSquaredTolerance, closingVolumeRelativeTolerance };
         auto linear = before.solvePreparedIntervalPressure( preparedGeometry.integral, linearOptions, seed );
         auto& graph = linear.graph;
-        auto& [edges, diagonal, rawDivergence, parent, count, active, regions, closedEndFaces, sourceSum] = graph;
+        auto& [edges, diagonal, rawDivergence, parent, count, active, regions, closedEndFaces, sourceSum, laplacianEdges] = graph;
         auto& rhs = linear.rhs;
         const auto& rhsResult = linear.rhsResult;
         const double scale = linear.scale;
@@ -2700,6 +2700,8 @@ struct fluidStateTraceProbe2
             { 0, 3, 1.0, 5.0, false, 4 },
             { 0, 1, 1.0e-8, -2.0, false, 5 }
         };
+        compactGraph.prepareLaplacianEdges();
+        const auto* compactData = compactGraph.laplacianEdges.data();
         std::vector<double> compactSums( 6 ), compactProduct( 6, 99.0 ), referenceProduct( 6, -99.0 );
         const fluidDetail::intervalPressureOperator compactOperator( compactGraph, {}, {}, {},
             compactSums, 0.0, true );
@@ -2718,6 +2720,47 @@ struct fluidStateTraceProbe2
                     throw std::runtime_error( "R4cs compact Laplacian product bitwise regression" );
         }
         std::puts( "R4cs compact Laplacian product bitwise regressions passed" );
+
+        // A second operator on the same graph must use the same frozen
+        // cache. A graph copied and subsequently edited must be rebuilt.
+        const fluidDetail::intervalPressureOperator sharedOperator( compactGraph, {}, {}, {},
+            compactSums, 0.0, true );
+        sharedOperator.multiply( productCases[0], compactProduct );
+        fluidDetail::multiplyIntervalPressureGraph( compactGraph.edges, productCases[0], referenceProduct );
+        if( compactGraph.laplacianEdges.data() != compactData )
+            throw std::runtime_error( "R4ct shared cache was replaced" );
+        for( std::size_t i = 0; i < compactProduct.size(); ++i )
+            if( std::bit_cast<std::uint64_t>( compactProduct[i] ) !=
+                std::bit_cast<std::uint64_t>( referenceProduct[i] ) )
+                throw std::runtime_error( "R4ct shared cache product differs" );
+        auto staleGraph = compactGraph;
+        staleGraph.edges[0].a *= 0.5;
+        bool staleWeightRejected = false, staleExtentRejected = false;
+        try
+        {
+            const fluidDetail::intervalPressureOperator staleOperator( staleGraph, {}, {}, {},
+                compactSums, 0.0, true );
+        }
+        catch( const std::invalid_argument& ) { staleWeightRejected = true; }
+        staleGraph.edges.pop_back();
+        try
+        {
+            const fluidDetail::intervalPressureOperator staleOperator( staleGraph, {}, {}, {},
+                compactSums, 0.0, true );
+        }
+        catch( const std::invalid_argument& ) { staleExtentRejected = true; }
+        if( !staleWeightRejected || !staleExtentRejected )
+            throw std::runtime_error( "R4ct stale cache accepted" );
+        staleGraph.prepareLaplacianEdges();
+        const fluidDetail::intervalPressureOperator rebuiltOperator( staleGraph, {}, {}, {},
+            compactSums, 0.0, true );
+        rebuiltOperator.multiply( productCases[1], compactProduct );
+        fluidDetail::multiplyIntervalPressureGraph( staleGraph.edges, productCases[1], referenceProduct );
+        for( std::size_t i = 0; i < compactProduct.size(); ++i )
+            if( std::bit_cast<std::uint64_t>( compactProduct[i] ) !=
+                std::bit_cast<std::uint64_t>( referenceProduct[i] ) )
+                throw std::runtime_error( "R4ct rebuilt cache product differs" );
+        std::puts( "R4ct shared and rebuilt Laplacian cache regressions passed" );
 
         // Two cells and two owners; the fixed owner retains traction but
         // contributes no inverse-mass/inertia response to the Schur operator.
@@ -2759,6 +2802,7 @@ struct fluidStateTraceProbe2
             { graphU, graphUVelocity, graphUEnd }, { graphV, graphVVelocity, graphVEnd } );
         if( assembled.active != 4 || assembled.regions != 2 || assembled.closedEndFaces != 1 ||
             assembled.sourceSum != -1.5 || assembled.edges.size() != 2 ||
+            assembled.laplacianEdges.size() != assembled.edges.size() ||
             assembled.parent != std::vector<int>{ 0, 0, -1, 0, -1, 5 } ||
             assembled.count != std::vector<int>{ 3, 0, 0, 0, 0, 1 } ||
             assembled.diagonal != std::vector<double>{ 0.75, 0.5, 0.0, 0.25, 0.0, 0.0 } ||
