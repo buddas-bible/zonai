@@ -214,9 +214,10 @@ void addIntervalPressureSchur( std::span<const intervalPressureResponse> coeffic
 void addIntervalPressureSchurDiagonal( std::span<const intervalPressureResponse> coefficients,
     std::span<const intervalPressureBody> bodies, double responseScale, std::span<double> diagonal );
 
-// Non-owning operator for one frozen interval. Graph, coefficients and
-// body masses stay fixed; only force and gauge scratch are written.
-// Buffers must outlive this operator and must not alias.
+// Operator for one frozen interval. Owns a compact ordered Laplacian
+// edge cache; graph, coefficients and body masses are borrowed.
+// Graph edges must stay fixed. Force and gauge buffers are mutable scratch.
+// Borrowed buffers must outlive this operator and must not alias.
 struct intervalPressureOperator
 {
     const intervalPressureGraph& graph;
@@ -235,6 +236,14 @@ struct intervalPressureOperator
     void transpose( std::span<const double> pressure ) const;
     void multiply( std::span<const double> pressure, std::span<double> out ) const;
     void addDiagonal( std::span<double> diagonal ) const;
+
+private:
+    struct laplacianEdge
+    {
+        int first, second;
+        double a;
+    };
+    std::vector<laplacianEdge> laplacianEdges_;
 };
 
 struct intervalPressureResult
