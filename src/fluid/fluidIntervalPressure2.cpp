@@ -510,6 +510,12 @@ intervalPressureOperator::intervalPressureOperator( const intervalPressureGraph&
         if( e.first < 0 || e.second < 0 || static_cast<std::size_t>( e.first ) >= n ||
             static_cast<std::size_t>( e.second ) >= n || !std::isfinite( e.a ) || e.a <= 0.0 )
             throw std::invalid_argument( "interval pressure: invalid operator edge" );
+
+    // The iterative product never reads velocity, face axis or MAC index.
+    // Preserve the original edge order, including repeated cell pairs.
+    laplacianEdges_.reserve( graph.edges.size() );
+    for( const auto& e : graph.edges )
+        laplacianEdges_.push_back( { e.first, e.second, e.a } );
 }
 
 void intervalPressureOperator::project( std::span<double> values ) const
@@ -524,7 +530,12 @@ void intervalPressureOperator::transpose( std::span<const double> pressure ) con
 
 void intervalPressureOperator::multiply( std::span<const double> pressure, std::span<double> out ) const
 {
-    multiplyIntervalPressureGraph( graph.edges, pressure, out );
+    std::fill( out.begin(), out.end(), 0.0 );
+    for( const auto& e : laplacianEdges_ )
+    {
+        const double d = e.a * ( pressure[e.first] - pressure[e.second] );
+        out[e.first] += d; out[e.second] -= d;
+    }
     if( skipFixedBodyProducts ) return;
     transpose( pressure );
     addIntervalPressureSchur( coefficients, bodies, force, responseScale, out );
