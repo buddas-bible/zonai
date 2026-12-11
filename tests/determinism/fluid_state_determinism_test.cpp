@@ -2687,6 +2687,38 @@ struct fluidStateTraceProbe2
         }
         std::puts( "R4cr cached component gauge bitwise regressions passed" );
 
+        // Mixed U/V faces and cancellation-sensitive accumulation. Keep
+        // the original face order even when several edges share a cell.
+        fluidDetail::intervalPressureGraph compactGraph;
+        compactGraph.parent = { 0, 0, 0, 0, 4, -1 };
+        compactGraph.count = { 4, 0, 0, 0, 1, 0 };
+        compactGraph.diagonal.resize( 6 );
+        compactGraph.edges = {
+            { 0, 1, 1.0, 9.0, true, 1 },
+            { 0, 2, 0.25, -7.0, true, 2 },
+            { 2, 3, 0.125, 3.0, false, 3 },
+            { 0, 3, 1.0, 5.0, false, 4 },
+            { 0, 1, 1.0e-8, -2.0, false, 5 }
+        };
+        std::vector<double> compactSums( 6 ), compactProduct( 6, 99.0 ), referenceProduct( 6, -99.0 );
+        const fluidDetail::intervalPressureOperator compactOperator( compactGraph, {}, {}, {},
+            compactSums, 0.0, true );
+        const std::array<std::array<double, 6>, 3> productCases{{
+            {{ 0.0, -1.0e16, -4.0, 1.0e16, 8.0, -0.0 }},
+            {{ 0.3, -0.7, 0.001, 2.0, 9.0, -4.0 }},
+            {{ -0.0, 0.0, -0.0, 0.0, -0.0, 0.0 }}
+        }};
+        for( const auto& values : productCases )
+        {
+            fluidDetail::multiplyIntervalPressureGraph( compactGraph.edges, values, referenceProduct );
+            compactOperator.multiply( values, compactProduct );
+            for( std::size_t i = 0; i < values.size(); ++i )
+                if( std::bit_cast<std::uint64_t>( referenceProduct[i] ) !=
+                    std::bit_cast<std::uint64_t>( compactProduct[i] ) )
+                    throw std::runtime_error( "R4cs compact Laplacian product bitwise regression" );
+        }
+        std::puts( "R4cs compact Laplacian product bitwise regressions passed" );
+
         // Two cells and two owners; the fixed owner retains traction but
         // contributes no inverse-mass/inertia response to the Schur operator.
         const std::vector<fluidDetail::intervalPressureResponse> bodyCoefficients{
