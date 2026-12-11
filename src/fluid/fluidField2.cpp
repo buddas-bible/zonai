@@ -2553,6 +2553,96 @@ fluidDetail::intervalPressureCandidate fluidField2::buildIntervalPressureCandida
     return result;
 }
 
+std::pair<std::vector<float>, std::vector<float>> fluidField2::reconstructIntervalEndpointVelocity(
+    const fluidDetail::intervalPressureCandidate& candidate ) const
+{
+    const std::size_t n = cellFluidFraction_.size();
+    if( !cutCellProjectionEnabled_ || candidate.meanU.size() != u_.size() ||
+        candidate.meanV.size() != v_.size() || candidate.intervalU.size() != u_.size() ||
+        candidate.intervalV.size() != v_.size() )
+        throw std::invalid_argument( "interval pressure: invalid endpoint velocity input" );
+
+    fluidDetail::intervalPressureGraph graph;
+    graph.parent.assign( n, -1 );
+    graph.count.resize( n );
+    graph.diagonal.resize( n );
+    std::vector<double> solid( n ), copied( n ), rhs( n ), sums( n );
+    for( std::size_t i = 0; i < n; ++i )
+    {
+        const float fraction = cellFluidFraction_[i];
+        if( !std::isfinite( fraction ) || fraction < 0.0f || fraction > 1.0f )
+            throw std::invalid_argument( "interval pressure: invalid endpoint cell fraction" );
+        if( fraction > 0.0f )
+        {
+            graph.parent[i] = static_cast<int>( i );
+            ++graph.active;
+        }
+    }
+    const auto root = [&]( int i )
+    {
+        while( graph.parent[i] != i ) i = graph.parent[i];
+        return i;
+    };
+    const auto addFace = [&]( bool isU, int x, int y )
+    {
+        const int f = isU ? uIndex( x, y ) : vIndex( x, y );
+        const int left = cellIndex( x - ( isU ? 1 : 0 ), y - ( isU ? 0 : 1 ) );
+        const int right = cellIndex( x, y );
+        const double geometricOpen = isU ? uOpenFraction_[f] : vOpenFraction_[f];
+        const double solidVelocity = isU ? uSolidVelocity_[f] : vSolidVelocity_[f];
+        if( !std::isfinite( geometricOpen ) || geometricOpen < 0.0 || geometricOpen > 1.0 ||
+            !std::isfinite( solidVelocity ) )
+            throw std::invalid_argument( "interval pressure: invalid endpoint boundary" );
+        const double blockedFlux = ( 1.0 - geometricOpen ) * solidVelocity;
+        solid[left] += blockedFlux; solid[right] -= blockedFlux;
+
+        const double a = isU ? cutCellUOpen( x, y ) : cutCellVOpen( x, y );
+        if( a <= 0.0 ) return;
+        const double mean = isU ? candidate.meanU[f] : candidate.meanV[f];
+        const double velocity = isU ? candidate.intervalU[f] : candidate.intervalV[f];
+        if( !std::isfinite( mean ) || mean <= 0.0 || !std::isfinite( velocity ) ||
+            graph.parent[left] < 0 || graph.parent[right] < 0 )
+            throw std::runtime_error( "interval pressure: unsupported endpoint open face" );
+        const int l = root( left ), r = root( right );
+        if( l != r ) graph.parent[std::max( l, r )] = std::min( l, r );
+        graph.edges.push_back( { left, right, a, velocity, isU, f } );
+        graph.diagonal[left] += a; graph.diagonal[right] += a;
+        copied[left] += a * velocity; copied[right] -= a * velocity;
+    };
+    for( int y = 0; y < height_; ++y )
+        for( int x = 1; x < width_; ++x ) addFace( true, x, y );
+    for( int y = 1; y < height_; ++y )
+        for( int x = 0; x < width_; ++x ) addFace( false, x, y );
+    if( graph.active == 0 || graph.edges.empty() )
+        throw std::runtime_error( "interval pressure: empty endpoint graph" );
+    for( std::size_t i = 0; i < n; ++i )
+        if( graph.parent[i] >= 0 )
+        {
+            graph.parent[i] = root( static_cast<int>( i ) );
+            ++graph.count[graph.parent[i]];
+            copied[i] += solid[i];
+            rhs[i] = -copied[i];
+        }
+    graph.prepareLaplacianEdges();
+    const fluidDetail::intervalPressureOperator op( graph, {}, {}, {}, sums, 0.0, true );
+    op.project( rhs );
+    // The unknown is a velocity correction potential, not a second
+    // physical pressure impulse. No body Schur term or warm pressure.
+    const auto solved = fluidDetail::solveIntervalPressure( rhs, op, {},
+        false, 1.0, 1.0e-10, {} );
+    std::pair<std::vector<float>, std::vector<float>> result{
+        std::vector<float>( u_.size() ), std::vector<float>( v_.size() ) };
+    for( const auto& e : graph.edges )
+    {
+        const double correction = solved.pressure[e.first] - solved.pressure[e.second];
+        const double velocity = e.velocity + correction;
+        if( !std::isfinite( velocity ) || std::abs( velocity ) > std::numeric_limits<float>::max() )
+            throw std::runtime_error( "interval pressure: endpoint velocity overflow" );
+        ( e.isU ? result.first : result.second )[e.index] = static_cast<float>( velocity );
+    }
+    return result;
+}
+
 void fluidField2::remapExposedFaces()
 {
     // 새로 열린 fluid-fluid face가 이전 rigid boundary의 속도를 그대로 상속하지 않도록
