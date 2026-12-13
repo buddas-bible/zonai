@@ -273,6 +273,9 @@ struct intervalPressureStepOptions
     int samples = 16, endpointDepth = 16, correctionBudget = 0;
     bool adaptiveEndpoint = true, refineEndpointFaces = true;
     intervalPressureLinearOptions linear{ 0.0, true, true, true, 1.0e-10, 0.0 };
+    // Opt-in carried endpoint: instantaneous velocity plus promoted
+    // obstacle/fraction history. Interval transport and traction stay unchanged.
+    bool publishEndpoint = false;
 };
 
 // Own the prepared operator buffers; non-owning operator views are created
