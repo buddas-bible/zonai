@@ -2291,6 +2291,8 @@ struct fluidStateTraceProbe2
         std::vector<fluidShapeObstacle2> poses;
         std::vector<fluidObstacleForce2> feedback;
         persistentTracerAudit tracerAudit{};
+        // Test-only carried field for consecutive opt-in handoffs.
+        std::optional<fluidField2> handoffField;
     };
 
     // R4x: localize the minimum supported ledger volume without changing
@@ -5091,6 +5093,103 @@ struct fluidStateTraceProbe2
             }
             if( unsupportedCells != 0 )
                 throw std::runtime_error( splitKey + " unsupported volume" );
+            // Keep the independent interval transport reference before the
+            // trajectory promotes history. The new handoff is opt-in, so
+            // existing benchmarks and raw interval comparisons are unchanged.
+            std::optional<fluidField2> acceptedHandoff;
+            if( optimized && !timing && ( index == 64 || index == 65 ) )
+            {
+                if( index == 64 )
+                {
+                    if( !beforeAdvection || committed->handoffField )
+                        throw std::runtime_error( "R4cv missing first handoff source" );
+                    committed->handoffField = *beforeAdvection;
+                    auto& first = *committed->handoffField;
+                    first.tracerEnabled_ = true;
+                    first.tracerMass_.resize( startFraction.size() );
+                    for( std::size_t j = 0; j < startFraction.size(); ++j )
+                        first.tracerMass_[j] = area * startFraction[j] * ( 1.0 + ( j % 7 ) / 8.0 );
+                }
+                if( !committed->handoffField ) throw std::runtime_error( "R4cv missing carried handoff" );
+                const auto& source = *committed->handoffField;
+                const auto sourceU = source.u_, sourceV = source.v_, sourcePressure = source.pressure_;
+                const auto sourceMass = source.tracerMass_;
+                const auto sourceHistory = source.previousCellFluidFraction_;
+                const auto unchanged = [&]()
+                {
+                    return source.u_ == sourceU && source.v_ == sourceV &&
+                        source.pressure_ == sourcePressure && source.tracerMass_ == sourceMass &&
+                        source.previousCellFluidFraction_ == sourceHistory && source.cellFluidFraction_ == startFraction;
+                };
+                fluidField2 transportReference = forward;
+                transportReference.tracerEnabled_ = true;
+                transportReference.tracerMass_ = sourceMass;
+                std::vector<fluidObstacleForce2> referenceLoads( predicted.size() ), loads( predicted.size() );
+                if( !transportReference.commitIntervalPressureCandidate( candidate,
+                        candidate.geometricPanels, candidate.geometricWeightSum, referenceLoads ) )
+                    throw std::runtime_error( "R4cv reference transport rejected" );
+                fluidDetail::intervalPressureStepOptions handoffOptions;
+                handoffOptions.publishEndpoint = true;
+                acceptedHandoff = source.advanceIntervalPressureEndpoint( dt, start, predicted,
+                    handoffOptions, laggedField.pressure_, laggedLoad, loads );
+                if( !acceptedHandoff || !unchanged() ||
+                    acceptedHandoff->pressure_ != transportReference.pressure_ ||
+                    acceptedHandoff->tracerMass_ != transportReference.tracerMass_ ||
+                    acceptedHandoff->tracerStats_.substeps != transportReference.tracerStats_.substeps ||
+                    acceptedHandoff->cellFluidFraction_ != predictedFraction ||
+                    acceptedHandoff->previousCellFluidFraction_ != predictedFraction ||
+                    acceptedHandoff->frozenPressureReplayReady_ ||
+                    acceptedHandoff->previousObstacles_.size() != predicted.size() ||
+                    acceptedHandoff->frozenPressureObstacles_.size() != predicted.size() )
+                    throw std::runtime_error( "R4cv carried handoff state differs" );
+                for( std::size_t j = 0; j < predicted.size(); ++j )
+                {
+                    const auto& pose = acceptedHandoff->previousObstacles_[j];
+                    if( pose.transform.position.x != predicted[j].transform.position.x ||
+                        pose.transform.position.y != predicted[j].transform.position.y ||
+                        pose.transform.rotation.c != predicted[j].transform.rotation.c ||
+                        pose.transform.rotation.s != predicted[j].transform.rotation.s ||
+                        pose.linearVelocity.x != predicted[j].linearVelocity.x ||
+                        pose.linearVelocity.y != predicted[j].linearVelocity.y ||
+                        pose.angularVelocity != predicted[j].angularVelocity ||
+                        loads[j].force.x != referenceLoads[j].force.x ||
+                        loads[j].force.y != referenceLoads[j].force.y ||
+                        loads[j].torque != referenceLoads[j].torque )
+                        throw std::runtime_error( "R4cv carried pose or feedback differs" );
+                }
+
+                // Reject a late endpoint reconstruction error before tracer,
+                // velocity, history or feedback publication. Use the exact
+                // frozen candidate except for a missing mean-open face.
+                fluidField2 rejected = forward;
+                rejected.tracerEnabled_ = true;
+                rejected.tracerMass_ = sourceMass;
+                auto bad = candidate;
+                bool removed = false;
+                for( int y = 0; y < rejected.height_ && !removed; ++y )
+                    for( int x = 1; x < rejected.width_ && !removed; ++x )
+                        if( rejected.cutCellUOpen( x, y ) > 0.0f )
+                        {
+                            bad.meanU[rejected.uIndex( x, y )] = 0.0;
+                            removed = true;
+                        }
+                bool failed = false;
+                try
+                {
+                    (void)rejected.commitIntervalPressureCandidate( bad, candidate.geometricPanels,
+                        candidate.geometricWeightSum, loads, true );
+                }
+                catch( const std::runtime_error& ) { failed = true; }
+                if( !removed || !failed || !unchanged() || rejected.u_ != forward.u_ ||
+                    rejected.v_ != forward.v_ || rejected.pressure_ != forward.pressure_ ||
+                    rejected.tracerMass_ != sourceMass || rejected.previousCellFluidFraction_ != startFraction )
+                    throw std::runtime_error( "R4cv rejected endpoint changed field" );
+                for( std::size_t j = 0; j < loads.size(); ++j )
+                    if( loads[j].force.x != referenceLoads[j].force.x ||
+                        loads[j].force.y != referenceLoads[j].force.y ||
+                        loads[j].torque != referenceLoads[j].torque )
+                        throw std::runtime_error( "R4cv rejected endpoint changed feedback" );
+            }
             const auto endpointStart = timing ? benchmarkClock::now() : benchmarkClock::time_point{};
             std::vector<float> endpointU, endpointV;
             captureInstantaneousEndpoint( forward, candidate, trace, index, &endpointU, &endpointV, true, optimized );
@@ -5100,6 +5199,23 @@ struct fluidStateTraceProbe2
             forward.previousObstacles_ = predicted;
             forward.frozenPressureObstacles_ = predicted;
             forward.previousCellFluidFraction_ = forward.cellFluidFraction_;
+            if( acceptedHandoff )
+            {
+                const auto equalBits = []( const std::vector<float>& a, const std::vector<float>& b )
+                {
+                    if( a.size() != b.size() ) return false;
+                    for( std::size_t i = 0; i < a.size(); ++i )
+                        if( std::bit_cast<std::uint32_t>( a[i] ) != std::bit_cast<std::uint32_t>( b[i] ) )
+                            return false;
+                    return true;
+                };
+                if( !equalBits( acceptedHandoff->u_, forward.u_ ) ||
+                    !equalBits( acceptedHandoff->v_, forward.v_ ) )
+                    throw std::runtime_error( "R4cv carried MAC differs from trajectory" );
+                if( index == 64 ) committed->handoffField = std::move( acceptedHandoff );
+                else committed->handoffField.reset();
+                std::printf( "R4cv interval%d carried endpoint and rollback match reference\n", index );
+            }
             if( timing ) timing->endpointMs = elapsedMs( endpointStart, benchmarkClock::now() );
             const auto emit = [&]( const std::string& suffix, auto value )
             {
@@ -6009,6 +6125,16 @@ struct fluidStateTraceProbe2
                     std::min( 2.5f, 0.25f * pre.getWidth() * pre.getCellSize() );
                 pre.addVelocity( { sourceX, 0.0f }, { 8.0f * dt,
                     0.5f * 8.0f * dt * rot2::FromRadians( 1.7f * windTime ).s }, 1.7f );
+                if( optimized && benchmarkRepeat < 0 && first + step == 65 )
+                {
+                    if( !state.handoffField ) throw std::runtime_error( "R4cv missing prior endpoint" );
+                    // Apply the same next-interval source to the actual
+                    // accepted field, not a newly seeded reference field.
+                    state.handoffField->addVelocity( { sourceX, 0.0f }, { 8.0f * dt,
+                        0.5f * 8.0f * dt * rot2::FromRadians( 1.7f * windTime ).s }, 1.7f );
+                    if( state.handoffField->u_ != pre.u_ || state.handoffField->v_ != pre.v_ )
+                        throw std::runtime_error( "R4cv carried source differs" );
+                }
                 // Interval 43 is already advected in the frozen fixture.
                 // Capture the real pre-advection input at the closing-cell case.
                 if( optimized && first + step == 64 )
