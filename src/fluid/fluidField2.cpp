@@ -3249,7 +3249,7 @@ bool fluidField2::commitIntervalTracer(
 bool fluidField2::commitIntervalPressureCandidate(
     const fluidDetail::intervalPressureCandidate& candidate,
     const std::vector<fluidDetail::transportPanel>& sampledPanels, double weightSum,
-    std::span<fluidObstacleForce2> feedback )
+    std::span<fluidObstacleForce2> feedback, bool publishEndpoint )
 {
     if( !tracerEnabled_ ) return false;
     if( !volumeSourceValid_ || candidate.u.size() != u_.size() || candidate.v.size() != v_.size() ||
@@ -3266,12 +3266,22 @@ bool fluidField2::commitIntervalPressureCandidate(
         if( !IsFinite( load.force ) || !std::isfinite( load.torque ) )
             throw std::invalid_argument( "fluidField2: nonfinite interval feedback" );
 
+    // The endpoint potential changes only the carried MAC velocities.
+    // Keep the original interval candidate for conservative transport and
+    // the physical pressure/traction. Prepare every allocation before commit.
+    auto velocities = publishEndpoint ? reconstructIntervalEndpointVelocity( candidate ) :
+        std::pair{ candidate.u, candidate.v };
+    std::vector<float> nextFraction;
+    std::vector<fluidShapeObstacle2> nextPoses;
+    if( publishEndpoint )
+    {
+        nextFraction = cellFluidFraction_;
+        nextPoses = frozenPressureObstacles_;
+    }
     const auto transport = fluidDetail::prepareIntervalPressureTransport( width_, height_, cellSize_,
         frozenPressureTimeStep_, previousCellFluidFraction_, cellFluidFraction_, candidate );
     if( !transport ) return false;
-    // Allocate every replacement before scalar commit. The existing
-    // complete-only scalar entry cannot modify state on failure.
-    auto u = candidate.u, v = candidate.v, pressure = candidate.pressure;
+    auto pressure = candidate.pressure;
     const auto loads = candidate.feedback;
     if( !commitIntervalTracer( transport->startVolume, transport->repair,
         transport->original.mapping, sampledPanels, weightSum ) ) return false;
@@ -3279,7 +3289,14 @@ bool fluidField2::commitIntervalPressureCandidate(
     // No allocation, callback or potentially throwing operation follows
     // successful scalar commit. This is a logical single-thread transaction.
     static_assert( std::is_nothrow_copy_assignable_v<fluidObstacleForce2> );
-    u_.swap( u ); v_.swap( v ); pressure_.swap( pressure );
+    u_.swap( velocities.first ); v_.swap( velocities.second ); pressure_.swap( pressure );
+    if( publishEndpoint )
+    {
+        applyCutCellBoundaries();
+        previousCellFluidFraction_.swap( nextFraction );
+        previousObstacles_.swap( nextPoses );
+        frozenPressureReplayReady_ = false;
+    }
     for( std::size_t i = 0; i < feedback.size(); ++i ) feedback[i] = loads[i];
     return true;
 }
@@ -3333,7 +3350,8 @@ bool fluidField2::solveAndCommitIntervalPressure(
     record( &intervalAdvanceTiming::defect );
     const auto candidate = buildIntervalPressureCandidate( integral, linear, defect, true );
     record( &intervalAdvanceTiming::reconstruction );
-    const bool accepted = commitIntervalPressureCandidate( candidate, integral.transportPanels, integral.weightSum, feedback );
+    const bool accepted = commitIntervalPressureCandidate( candidate, integral.transportPanels,
+        integral.weightSum, feedback, options.publishEndpoint );
     record( &intervalAdvanceTiming::transportCommit );
     return accepted;
 }
