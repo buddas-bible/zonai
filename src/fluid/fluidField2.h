@@ -911,7 +911,7 @@ private:
     [[nodiscard]] bool commitIntervalPressureCandidate(
         const fluidDetail::intervalPressureCandidate& candidate,
         const std::vector<fluidDetail::transportPanel>& sampledPanels, double weightSum,
-        std::span<fluidObstacleForce2> feedback );
+        std::span<fluidObstacleForce2> feedback, bool publishEndpoint = false );
     // Opt-in wall-clock diagnostics for an isolated interval advance.
     // Not stored on the Field or included in deterministic state.
     struct intervalAdvanceTiming
